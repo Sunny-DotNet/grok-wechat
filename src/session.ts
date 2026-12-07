@@ -21,6 +21,7 @@ import {
   SESSION_PAUSE_MS,
 } from "./ilink/constants.ts";
 import { classifyMessage, messageText } from "./ilink/inbound.ts";
+import { loginIsCurrent } from "./ilink/login.ts";
 import {
   decryptAesEcb,
   decodeBase64Payload,
@@ -57,6 +58,7 @@ interface StoredSession {
   qrcode?: string;
   qrcodeImgContent?: string;
   loginApiBase?: string;
+  loginAttempt: number;
   refreshCount: number;
   verifyPin: boolean;
   botToken?: string;
@@ -110,18 +112,32 @@ export class WechatSession extends DurableObject<Env> {
   async startLogin(input: { verifyPin?: boolean }): Promise<LoginStartResult | ToolFailure> {
     try {
       const existingToken = this.#read().botToken;
+      let attempt = 0;
+      this.#update((session) => {
+        session.loginAttempt += 1;
+        attempt = session.loginAttempt;
+        session.qrcode = undefined;
+        session.qrcodeImgContent = undefined;
+        session.loginApiBase = undefined;
+      });
       const qr = await fetchBotQrCode({
         config: this.#config(),
         localTokens: existingToken ? [existingToken] : [],
         verifyPin: input.verifyPin === true,
       });
+      let stored = false;
       this.#update((session) => {
+        if (session.loginAttempt !== attempt) return;
         session.qrcode = qr.qrcode;
         session.qrcodeImgContent = qr.qrcode_img_content;
         session.loginApiBase = DEFAULT_API_BASE;
         session.refreshCount = 1;
         session.verifyPin = input.verifyPin === true;
+        stored = true;
       });
+      if (!stored) {
+        return failure("login_replaced", "Another login replaced this QR code. Start login again and show the latest code.");
+      }
       log("info", "wechat login qr created", { verify_pin: input.verifyPin === true });
       return {
         ok: true,
@@ -154,27 +170,34 @@ export class WechatSession extends DurableObject<Env> {
       }
       return failure("login_required", "No login is in progress. Call wechat_start_login and show the QR code.");
     }
+    const attempt = session.loginAttempt;
+    const qrcode = session.qrcode;
     const waitMs = clamp(input.waitMs, 20_000, 1_000, 25_000);
     let status = await pollQrStatus({
       config: this.#config(),
       baseUrl: session.loginApiBase || DEFAULT_API_BASE,
-      qrcode: session.qrcode,
+      qrcode,
       verifyCode,
       timeoutMs: waitMs,
     });
+    if (!loginIsCurrent(this.#read(), attempt, qrcode)) return this.#superseded();
     if (status.status === "scaned_but_redirect") {
       const redirected = trustedRedirectHost(status.redirect_host);
       if (redirected) {
-        this.#write({ ...this.#read(), loginApiBase: redirected });
+        this.#update((current) => {
+          if (loginIsCurrent(current, attempt, qrcode)) current.loginApiBase = redirected;
+        });
+        if (!loginIsCurrent(this.#read(), attempt, qrcode)) return this.#superseded();
         status = await pollQrStatus({
           config: this.#config(),
           baseUrl: redirected,
-          qrcode: session.qrcode,
+          qrcode,
           timeoutMs: 10_000,
         });
       }
     }
-    return this.#applyQrStatus(status, Boolean(verifyCode));
+    if (!loginIsCurrent(this.#read(), attempt, qrcode)) return this.#superseded();
+    return this.#applyQrStatus(status, Boolean(verifyCode), attempt, qrcode);
   }
 
   async getSession(): Promise<SessionView> {
@@ -207,9 +230,26 @@ export class WechatSession extends DurableObject<Env> {
         if (this.#count("inbox") === 0) return this.#failureFrom(error);
       }
     }
-    const batch = this.#takeInbox(limit);
+    const batch = this.#peekInbox(limit);
     const messages: PublicMessage[] = [];
-    for (const raw of batch) messages.push(await this.#present(raw));
+    for (const row of batch) {
+      if (!row.message) {
+        this.#deleteInbox(row.id);
+        continue;
+      }
+      try {
+        messages.push(await this.#present(row.message));
+      } catch {
+        const fallback: PublicMessage = {
+          from_user_id: row.message.from_user_id ?? "",
+          text: messageText(row.message),
+          media: [{ type: "file", error: "Could not read an attachment in this message." }],
+        };
+        if (row.message.message_id) fallback.message_id = row.message.message_id;
+        messages.push(fallback);
+      }
+      this.#deleteInbox(row.id);
+    }
     const ignored = this.#read().ignoredUnauthorized;
     const current = this.#read();
     this.#write({ ...current, ignoredUnauthorized: 0 });
@@ -388,7 +428,23 @@ export class WechatSession extends DurableObject<Env> {
     await this.ctx.storage.setAlarm(when);
   }
 
-  async #applyQrStatus(status: { status?: string; bot_token?: string; ilink_bot_id?: string; baseurl?: string; ilink_user_id?: string }, sentPin: boolean): Promise<LoginPollOk | ToolFailure> {
+  #superseded(): LoginPollOk {
+    const session = this.#read();
+    return {
+      ok: true,
+      status: "superseded",
+      connected: Boolean(session.botToken && session.boundUserId),
+      message: "That login was replaced by a newer QR code or a logout. Use the latest QR code.",
+    };
+  }
+
+  async #applyQrStatus(
+    status: { status?: string; bot_token?: string; ilink_bot_id?: string; baseurl?: string; ilink_user_id?: string },
+    sentPin: boolean,
+    attempt: number,
+    qrcode: string,
+  ): Promise<LoginPollOk | ToolFailure> {
+    if (!loginIsCurrent(this.#read(), attempt, qrcode)) return this.#superseded();
     const current = status.status ?? "wait";
     if (statusNeedsVerifyCode(current)) {
       return {
@@ -402,12 +458,13 @@ export class WechatSession extends DurableObject<Env> {
           : "The phone is showing a PIN. Ask the user for those digits and call wechat_login_poll with verify_code. Do not invent a PIN.",
       };
     }
-    if (current === "expired" || current === "verify_code_blocked") return this.#refreshQr(current);
-    if (current === "confirmed") return this.#confirmLogin(status);
+    if (current === "expired" || current === "verify_code_blocked") return this.#refreshQr(current, attempt, qrcode);
+    if (current === "confirmed") return this.#confirmLogin(status, attempt, qrcode);
     if (current === "binded_redirect") {
       const session = this.#read();
+      if (!loginIsCurrent(session, attempt, qrcode)) return this.#superseded();
+      this.#clearLoginIfCurrent(attempt, qrcode);
       if (session.botToken && session.boundUserId) {
-        this.#clearLogin(session);
         return {
           ok: true,
           status: current,
@@ -418,7 +475,6 @@ export class WechatSession extends DurableObject<Env> {
           message: "This WeChat account is already connected. No new credentials were issued.",
         };
       }
-      this.#clearLogin(session);
       return failure(
         "already_bound_elsewhere",
         "WeChat says this bot is already bound, and this worker has no stored session. Unbind it in the WeChat ClawBot plugin, then start login again.",
@@ -442,11 +498,12 @@ export class WechatSession extends DurableObject<Env> {
     };
   }
 
-  async #refreshQr(reason: string): Promise<LoginPollOk | ToolFailure> {
+  async #refreshQr(reason: string, attempt: number, qrcode: string): Promise<LoginPollOk | ToolFailure> {
     const before = this.#read();
+    if (!loginIsCurrent(before, attempt, qrcode)) return this.#superseded();
     const nextCount = before.refreshCount + 1;
-    if (nextCount > MAX_QR_REFRESH || !before.qrcode) {
-      this.#clearLogin(before);
+    if (nextCount > MAX_QR_REFRESH) {
+      this.#clearLoginIfCurrent(attempt, qrcode);
       return {
         ok: true,
         status: "stopped",
@@ -460,12 +517,17 @@ export class WechatSession extends DurableObject<Env> {
         localTokens: before.botToken ? [before.botToken] : [],
         verifyPin: before.verifyPin,
       });
+      let stored = false;
       this.#update((session) => {
+        if (!loginIsCurrent(session, attempt, qrcode)) return;
+        session.loginAttempt += 1;
         session.qrcode = qr.qrcode;
         session.qrcodeImgContent = qr.qrcode_img_content;
         session.loginApiBase = DEFAULT_API_BASE;
         session.refreshCount = nextCount;
+        stored = true;
       });
+      if (!stored) return this.#superseded();
       log("info", "wechat login qr refreshed", { reason, refresh_count: nextCount });
       return {
         ok: true,
@@ -482,17 +544,23 @@ export class WechatSession extends DurableObject<Env> {
     }
   }
 
-  async #confirmLogin(status: { bot_token?: string; ilink_bot_id?: string; baseurl?: string; ilink_user_id?: string }): Promise<LoginPollOk | ToolFailure> {
+  async #confirmLogin(
+    status: { bot_token?: string; ilink_bot_id?: string; baseurl?: string; ilink_user_id?: string },
+    attempt: number,
+    qrcode: string,
+  ): Promise<LoginPollOk | ToolFailure> {
     if (!status.bot_token || !status.ilink_bot_id || !status.ilink_user_id) {
       return failure("login_incomplete", "WeChat confirmed the scan but did not return a usable session. Start login again.");
     }
     const session = this.#read();
+    if (!loginIsCurrent(session, attempt, qrcode)) return this.#superseded();
     const messageBaseUrl = messageApiBase(status.baseurl, session.apiBaseUrl);
     this.#write({
       ...session,
       qrcode: undefined,
       qrcodeImgContent: undefined,
       loginApiBase: undefined,
+      loginAttempt: session.loginAttempt + 1,
       refreshCount: 1,
       botToken: status.bot_token,
       ilinkBotId: status.ilink_bot_id,
@@ -533,8 +601,15 @@ export class WechatSession extends DurableObject<Env> {
     this.#write(session);
   }
 
-  #clearLogin(session: StoredSession): void {
-    this.#write({ ...session, qrcode: undefined, qrcodeImgContent: undefined, loginApiBase: undefined, refreshCount: 1 });
+  #clearLoginIfCurrent(attempt: number, qrcode: string): void {
+    this.#update((session) => {
+      if (!loginIsCurrent(session, attempt, qrcode)) return;
+      session.loginAttempt += 1;
+      session.qrcode = undefined;
+      session.qrcodeImgContent = undefined;
+      session.loginApiBase = undefined;
+      session.refreshCount = 1;
+    });
   }
 
   async #poll(waitMs: number): Promise<void> {
@@ -623,6 +698,17 @@ export class WechatSession extends DurableObject<Env> {
   }
 
   async #presentItem(item: MessageItem): Promise<PublicMedia | undefined> {
+    try {
+      return await this.#presentItemUnchecked(item);
+    } catch {
+      return {
+        type: item.type === MessageItemType.IMAGE ? "image" : item.type === MessageItemType.VIDEO ? "video" : item.type === MessageItemType.VOICE ? "voice" : "file",
+        error: "Could not read this attachment.",
+      };
+    }
+  }
+
+  async #presentItemUnchecked(item: MessageItem): Promise<PublicMedia | undefined> {
     if (item.type === MessageItemType.VOICE) {
       const transcript = item.voice_item?.text?.trim();
       return transcript
@@ -763,6 +849,7 @@ export class WechatSession extends DurableObject<Env> {
       apiBaseUrl,
       messageBaseUrl: apiBaseUrl,
       refreshCount: 1,
+      loginAttempt: 0,
       verifyPin: false,
       getUpdatesBuf: "",
       contextByUser: {},
@@ -779,6 +866,7 @@ export class WechatSession extends DurableObject<Env> {
       const parsed = JSON.parse(raw) as Partial<StoredSession>;
       const session = { ...this.#default(), ...parsed };
       if (!session.contextByUser || typeof session.contextByUser !== "object") session.contextByUser = {};
+      if (typeof session.loginAttempt !== "number" || !Number.isFinite(session.loginAttempt)) session.loginAttempt = 0;
       return session;
     } catch {
       log("error", "wechat session state was unreadable");
@@ -827,19 +915,19 @@ export class WechatSession extends DurableObject<Env> {
     return Number(rows[0]?.n ?? 0);
   }
 
-  #takeInbox(limit: number): WeixinMessage[] {
+  #peekInbox(limit: number): Array<{ id: number; message?: WeixinMessage }> {
     const rows = this.ctx.storage.sql.exec<{ id: number; json: string }>("SELECT id, json FROM inbox ORDER BY id ASC LIMIT ?", limit).toArray();
-    if (rows.length === 0) return [];
-    const ids = rows.map((row) => row.id);
-    const placeholders = ids.map(() => "?").join(", ");
-    this.ctx.storage.sql.exec(`DELETE FROM inbox WHERE id IN (${placeholders})`, ...ids);
-    return rows.flatMap((row) => {
+    return rows.map((row) => {
       try {
-        return [JSON.parse(row.json) as WeixinMessage];
+        return { id: row.id, message: JSON.parse(row.json) as WeixinMessage };
       } catch {
-        return [];
+        return { id: row.id };
       }
     });
+  }
+
+  #deleteInbox(id: number): void {
+    this.ctx.storage.sql.exec("DELETE FROM inbox WHERE id = ?", id);
   }
 
   #hasSeen(messageId: string): boolean {

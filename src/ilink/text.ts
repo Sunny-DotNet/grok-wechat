@@ -14,7 +14,8 @@ export function toWechatPlainText(input: string): string {
   text = text.replace(/~~([\s\S]*?)~~/g, "$1");
   text = text.replace(/^>\s?/gm, "");
   text = text.replace(/^(?:-{3,}|\*{3,}|_{3,})\s*$/gm, "");
-  text = text.replace(/<[^>\n]+>/g, "");
+  text = text.replace(/<(https?:\/\/[^>\s]+)>/gi, "$1");
+  text = text.replace(/<mailto:([^>\s]+)>/gi, "$1");
   text = text.replace(/[ \t]+\n/g, "\n");
   text = text.replace(/\n{3,}/g, "\n\n");
   return text.trim();

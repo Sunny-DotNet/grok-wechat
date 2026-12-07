@@ -7,9 +7,10 @@ import { isAuthorizedUser, parseAllowlist, resolveRecipient } from "../src/ilink
 import { appHeaders, buildOutgoingMessage, endpointUrl, fetchBotQrCode, parseWeixinApiJson, pollQrStatus, randomWechatUin, sendMessage } from "../src/ilink/client.ts";
 import { CHANNEL_VERSION, CLIENT_VERSION, encodeClientVersion, encodeVerifyPinBusinessData } from "../src/ilink/constants.ts";
 import { classifyMessage } from "../src/ilink/inbound.ts";
+import { loginIsCurrent } from "../src/ilink/login.ts";
 import { aesEcbPaddedSize, buildCdnDownloadUrl, buildCdnUploadUrl, decryptAesEcb, encryptAesEcb, mediaAesKeyField, parseAesKey } from "../src/ilink/media.ts";
 import { qrSvg } from "../src/ilink/qr.ts";
-import { assertTrustedHttps, redactSecrets } from "../src/ilink/redact.ts";
+import { assertTrustedHttps, redactSecrets, trustedBaseOrDefault } from "../src/ilink/redact.ts";
 import { splitWechatText, toWechatPlainText } from "../src/ilink/text.ts";
 
 describe("iLink identity", () => {
@@ -139,6 +140,9 @@ describe("messages", () => {
     assert.match(plain, /Hello/);
     assert.match(plain, /notes \(https:\/\/example.com\/a\)/);
     assert.match(plain, /code/);
+    assert.equal(toWechatPlainText("See <https://example.com>"), "See https://example.com");
+    assert.equal(toWechatPlainText("x < 5 && y > 0"), "x < 5 && y > 0");
+    assert.equal(toWechatPlainText("`x < 5 && y > 0`"), "x < 5 && y > 0");
     const parts = splitWechatText("word ".repeat(800), 500);
     assert.ok(parts.length > 1);
     assert.match(parts[0] ?? "", /^\(1\//);
@@ -161,6 +165,13 @@ describe("authorization", () => {
     assert.equal(classifyMessage({ from_user_id: "other", message_type: 1, item_list: [{ type: 1, text_item: { text: "hi" } }] }, "bound", "bot", []), "unauthorized");
     assert.equal(classifyMessage({ from_user_id: "bound", group_id: "room", message_type: 1, item_list: [{ type: 1, text_item: { text: "hi" } }] }, "bound", "bot", []), "skip");
     assert.equal(classifyMessage({ from_user_id: "bot", message_type: 2, item_list: [{ type: 1, text_item: { text: "echo" } }] }, "bound", "bot", []), "skip");
+  });
+
+  it("ignores a QR result after the login attempt changes", () => {
+    const current = { loginAttempt: 2, qrcode: "new" };
+    assert.equal(loginIsCurrent(current, 2, "new"), true);
+    assert.equal(loginIsCurrent(current, 1, "old"), false);
+    assert.equal(loginIsCurrent({ loginAttempt: 0 }, 2, "old"), false);
   });
 });
 
@@ -187,6 +198,15 @@ describe("media and secrets", () => {
 
   it("rejects non-WeChat hosts and redacts tokens", () => {
     assert.equal(assertTrustedHttps("https://ilinkai.weixin.qq.com/ilink/bot/getupdates").hostname, "ilinkai.weixin.qq.com");
+    assert.equal(trustedBaseOrDefault("https://ilinkai.weixin.qq.com", "fallback"), "https://ilinkai.weixin.qq.com");
+    assert.equal(
+      trustedBaseOrDefault("https://novac2c.cdn.weixin.qq.com/c2c", "fallback"),
+      "https://novac2c.cdn.weixin.qq.com/c2c",
+    );
+    assert.equal(
+      buildCdnDownloadUrl(trustedBaseOrDefault("https://novac2c.cdn.weixin.qq.com/c2c/", "fallback"), "param"),
+      "https://novac2c.cdn.weixin.qq.com/c2c/download?encrypted_query_param=param",
+    );
     assert.throws(() => assertTrustedHttps("https://evil.example/steal"), /untrusted/);
     assert.throws(() => assertTrustedHttps("http://ilinkai.weixin.qq.com/a"), /untrusted/);
     const redacted = redactSecrets('{"bot_token":"super-secret","text":"hi"} Bearer super-secret');

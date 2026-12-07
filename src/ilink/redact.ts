@@ -26,11 +26,17 @@ export function assertTrustedHttps(raw: string): URL {
   return url;
 }
 
+/** Keep a trusted origin and any path, so the CDN base stays `.../c2c`. */
+export function trustedBase(raw: string): string {
+  const url = assertTrustedHttps(raw);
+  const path = url.pathname.replace(/\/+$/, "");
+  return path ? `${url.origin}${path}` : url.origin;
+}
+
 export function trustedBaseOrDefault(raw: string | undefined, fallback: string): string {
   if (!raw?.trim()) return fallback;
   try {
-    const url = assertTrustedHttps(raw.trim());
-    return url.origin;
+    return trustedBase(raw.trim());
   } catch {
     return fallback;
   }
