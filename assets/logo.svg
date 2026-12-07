@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512" role="img" aria-label="Grok WeChat">
+  <rect width="512" height="512" fill="#0E3B2E"/>
+  <rect x="72" y="108" width="368" height="252" rx="56" fill="#F4FBF7"/>
+  <path d="M148 360 L214 318 H164 Q148 318 148 334 Z" fill="#F4FBF7"/>
+  <circle cx="176" cy="234" r="26" fill="#1F8A5B"/>
+  <circle cx="256" cy="234" r="26" fill="#147A4E"/>
+  <circle cx="336" cy="234" r="26" fill="#1F8A5B"/>
+</svg>

@@ -1,0 +1,12 @@
+# Local secrets for `wrangler dev`. Copy to .dev.vars. Never commit .dev.vars.
+# Generate a long random MCP_AUTH_TOKEN and set the same value as the
+# WECHAT_MCP_TOKEN plugin variable.
+MCP_AUTH_TOKEN=replace-with-a-long-random-string
+
+# Optional. Comma-separated iLink user ids that may talk to this bot in
+# addition to the WeChat account that scans the login QR. Leave empty to
+# serve only the bound account.
+# WECHAT_USER_ALLOWLIST=
+
+# Optional iLink route tag. Leave unset for the public ClawBot service.
+# ILINK_ROUTE_TAG=

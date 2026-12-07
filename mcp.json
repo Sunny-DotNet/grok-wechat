@@ -1,0 +1,10 @@
+{
+  "mcpServers": {
+    "wechat": {
+      "url": "${WECHAT_MCP_URL}",
+      "headers": {
+        "Authorization": "Bearer ${WECHAT_MCP_TOKEN}"
+      }
+    }
+  }
+}
