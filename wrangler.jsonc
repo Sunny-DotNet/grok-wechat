@@ -1,0 +1,44 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "grok-wechat",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-07",
+  "compatibility_flags": ["nodejs_compat"],
+  "observability": {
+    "enabled": true,
+    "logs": {
+      "enabled": true,
+      "head_sampling_rate": 1
+    },
+    "traces": {
+      "enabled": true,
+      "head_sampling_rate": 1
+    }
+  },
+  "vars": {
+    "ILINK_API_BASE": "https://ilinkai.weixin.qq.com",
+    "ILINK_CDN_BASE": "https://novac2c.cdn.weixin.qq.com/c2c",
+    "WECHAT_USER_ALLOWLIST": "",
+    "ILINK_ROUTE_TAG": ""
+  },
+  "secrets": {
+    "required": ["MCP_AUTH_TOKEN"]
+  },
+  "durable_objects": {
+    "bindings": [
+      {
+        "name": "WECHAT_SESSION",
+        "class_name": "WechatSession"
+      }
+    ]
+  },
+  "migrations": [
+    {
+      "tag": "v1",
+      "new_sqlite_classes": ["WechatSession"]
+    }
+  ],
+  "dev": {
+    "port": 8787
+  }
+}
