@@ -11,9 +11,9 @@ If `wechat_session` says `connected` is false, follow the WeChat connect skill b
 
 ## Who you may talk to
 
-- Default recipient is the bound user, the account that scanned the QR code.
-- Pass `to_user_id` only when it is that user or an id already listed by `wechat_session` in `allowlist`.
-- The server rejects everyone else. Do not retry a forbidden recipient with a different id.
+- Default recipient is the WeChat account that scanned this installer's QR code.
+- Pass `to_user_id` only for that same account.
+- The server rejects everyone else, including people using other installs of this plugin. Do not retry a forbidden recipient.
 - Group chats are ignored. If `ignored_unauthorized` is greater than zero, you may tell the bound user that other senders were ignored. Do not ask for those messages and do not invent their contents.
 
 ## Receive

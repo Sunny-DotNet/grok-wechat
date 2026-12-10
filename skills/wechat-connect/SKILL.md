@@ -7,7 +7,7 @@ description: Connect a Grok bot to WeChat with the official ClawBot QR login. Us
 
 Use the official WeChat ClawBot plugin and the iLink API. Do not use personal-account bridges, web WeChat, or unofficial protocols.
 
-The WeChat account that scans the QR code is the only person this bot serves. Extra people can be allowed only by the operator setting `WECHAT_USER_ALLOWLIST` on the worker. You cannot change that list from chat.
+This plugin is one shared service. The person using this Grok install has their own WeChat channel. You cannot see or send from another installer's WeChat. The account that scans the QR code is the only WeChat user this channel serves.
 
 ## Before login
 

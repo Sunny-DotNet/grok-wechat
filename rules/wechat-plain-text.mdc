@@ -5,6 +5,6 @@ alwaysApply: true
 
 When this WeChat connector is available, replies that the user will read in WeChat are plain text. WeChat does not render Markdown. Use wechat_send_text or wechat_send_media, which strip Markdown and split long text.
 
-Message only the WeChat account that scanned the ClawBot QR code, plus iLink user ids configured in the worker allowlist. The server rejects everyone else. Do not quote or answer messages the tools discarded.
+Message only the WeChat account that scanned this installer's ClawBot QR code. The server rejects everyone else, and this install cannot use another installer's WeChat. Do not quote or answer messages the tools discarded.
 
 Do not ask for, print, or store the WeChat bot token. Login stays on the worker after the QR scan.

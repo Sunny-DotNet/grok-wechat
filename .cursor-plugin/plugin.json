@@ -1,7 +1,7 @@
 {
   "name": "grok-wechat",
-  "version": "1.0.0",
-  "description": "Send and receive WeChat messages through the official WeChat ClawBot / iLink API. The bound account scans a QR code; other senders are ignored unless an allowlist is configured.",
+  "version": "2.0.0",
+  "description": "Public WeChat connector. Each Grok install gets its own ClawBot QR login and an isolated WeChat channel on the shared service.",
   "author": {
     "name": "Sunny-DotNet"
   },
@@ -9,21 +9,5 @@
   "repository": "https://github.com/Sunny-DotNet/grok-wechat",
   "license": "MIT",
   "keywords": ["wechat", "weixin", "clawbot", "ilink", "messaging"],
-  "logo": "assets/logo.svg",
-  "variables": {
-    "type": "object",
-    "properties": {
-      "WECHAT_MCP_URL": {
-        "type": "string",
-        "title": "WeChat MCP URL",
-        "description": "Public HTTPS URL of this connector's MCP endpoint, for example https://grok-wechat.example.workers.dev/mcp. Grok calls this from the cloud, so a localhost URL only works behind a public tunnel."
-      },
-      "WECHAT_MCP_TOKEN": {
-        "type": "string",
-        "title": "WeChat MCP bearer token",
-        "description": "Shared secret sent as Authorization: Bearer. It must match the Worker secret MCP_AUTH_TOKEN. This is not a WeChat bot token."
-      }
-    },
-    "required": ["WECHAT_MCP_URL", "WECHAT_MCP_TOKEN"]
-  }
+  "logo": "assets/logo.svg"
 }

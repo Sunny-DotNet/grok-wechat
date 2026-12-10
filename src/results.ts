@@ -27,7 +27,6 @@ export interface SessionView {
   connected: boolean;
   bound_user_id?: string;
   ilink_bot_id?: string;
-  allowlist: string[];
   login_in_progress: boolean;
   queued_messages: number;
   ignored_unauthorized: number;

@@ -1,15 +1,11 @@
 import { hostHeaderValidationResponse } from "@modelcontextprotocol/server";
 
-import { bearerMatches } from "./auth.ts";
 import { createWechatHandler } from "./mcp.ts";
+import { handleOauthRequest } from "./oauth/routes.ts";
+import { assertSigningKey, verifyAccessToken } from "./oauth/tokens.ts";
+import { resourceUrl } from "./service-url.ts";
 
-let mcpHandler: ReturnType<typeof createWechatHandler> | undefined;
-
-function handlerFor(env: Env): ReturnType<typeof createWechatHandler> {
-  if (!mcpHandler) mcpHandler = createWechatHandler(env);
-  return mcpHandler;
-}
-
+export { OauthDirectory } from "./oauth/directory.ts";
 export { WechatSession } from "./session.ts";
 
 const HOME_HTML = `<!doctype html>
@@ -26,9 +22,8 @@ const HOME_HTML = `<!doctype html>
 </style>
 <main>
   <h1>Grok WeChat</h1>
-  <p>Remote MCP endpoint for the official WeChat ClawBot / iLink API. Grok connects to <code>/mcp</code> with the bearer token configured for this worker.</p>
-  <p>Login happens in the bot conversation: the agent shows a QR code, and you scan it from WeChat → Me → Settings → Plugins → WeChat ClawBot. This page never displays a session or a token.</p>
-  <p>Health check: <a href="/health"><code>/health</code></a></p>
+  <p>Shared MCP service for the official WeChat ClawBot / iLink API. Every Grok install uses this same address. The first connection is an OAuth approval for that install only, then a WeChat QR code.</p>
+  <p>This page never shows a WeChat session or a token. Health check: <a href="/health"><code>/health</code></a></p>
 </main>
 </html>`;
 
@@ -44,6 +39,7 @@ function cors(response: Response): Response {
 function json(body: unknown, status: number, extra?: HeadersInit): Response {
   const headers = new Headers(extra);
   headers.set("content-type", "application/json; charset=utf-8");
+  headers.set("cache-control", "no-store");
   return new Response(JSON.stringify(body), { status, headers });
 }
 
@@ -51,30 +47,51 @@ function allowedHosts(request: Request): string[] {
   return [new URL(request.url).hostname, "localhost", "127.0.0.1", "[::1]"];
 }
 
+function unauthorized(origin: string): Response {
+  const metadata = `${origin}/.well-known/oauth-protected-resource`;
+  return json({ error: "unauthorized" }, 401, {
+    "www-authenticate": `Bearer realm="grok-wechat", resource_metadata="${metadata}"`,
+  });
+}
+
 export default {
   async fetch(request, env): Promise<Response> {
     const url = new URL(request.url);
     const rejected = hostHeaderValidationResponse(request, allowedHosts(request));
     if (rejected) return rejected;
-
     if (request.method === "OPTIONS") return cors(new Response(null, { status: 204 }));
+
+    const oauth = await handleOauthRequest(request, env);
+    if (oauth) return cors(oauth);
+
     if (url.pathname === "/health") return cors(json({ ok: true, service: "grok-wechat" }, 200));
     if (url.pathname === "/" && request.method === "GET") {
       return cors(new Response(HOME_HTML, { status: 200, headers: { "content-type": "text/html; charset=utf-8" } }));
     }
     if (url.pathname !== "/mcp") return cors(json({ error: "not_found" }, 404));
 
-    if (!env.MCP_AUTH_TOKEN) {
-      console.error(JSON.stringify({ message: "MCP_AUTH_TOKEN is not configured" }));
-      return cors(json({ error: "mcp_auth_not_configured" }, 503));
+    let signingKey: string;
+    try {
+      signingKey = assertSigningKey(env.TOKEN_SIGNING_KEY);
+    } catch {
+      console.error(JSON.stringify({ message: "TOKEN_SIGNING_KEY is not configured" }));
+      return cors(json({ error: "operator_setup", message: "The service operator has not configured TOKEN_SIGNING_KEY." }, 503));
     }
-    const authorized = await bearerMatches(request.headers.get("authorization"), env.MCP_AUTH_TOKEN);
-    if (!authorized) {
-      return cors(json({ error: "unauthorized" }, 401, { "www-authenticate": 'Bearer realm="grok-wechat"' }));
-    }
+    const header = request.headers.get("authorization");
+    const token = /^Bearer\s+(\S+)$/i.exec(header ?? "")?.[1];
+    const claims = token
+      ? await verifyAccessToken({
+          token,
+          signingKey,
+          audience: resourceUrl(url.origin),
+          issuer: url.origin,
+          nowSec: Math.floor(Date.now() / 1000),
+        })
+      : null;
+    if (!claims) return cors(unauthorized(url.origin));
 
-    console.log(JSON.stringify({ message: "mcp request", method: request.method, path: url.pathname }));
-    const response = await handlerFor(env).fetch(request);
+    console.log(JSON.stringify({ message: "mcp request", method: request.method, installer: claims.installerId.slice(0, 8) }));
+    const response = await createWechatHandler(env, claims.installerId).fetch(request);
     return cors(response);
   },
 } satisfies ExportedHandler<Env>;

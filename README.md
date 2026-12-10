@@ -1,55 +1,55 @@
 # Grok WeChat
 
-A Grok Build plugin that lets a Grok bot send and receive WeChat messages through the official WeChat ClawBot / iLink API at `https://ilinkai.weixin.qq.com`.
+A public Grok plugin that connects each installer to their own WeChat through the official WeChat ClawBot / iLink API.
 
-The bot shows a QR code. The user scans it from the official WeChat ClawBot plugin. The worker stores the resulting session and talks to iLink on the bot's behalf. Grok calls the worker over public HTTPS. This repository does not deploy that worker; deployment stays a separate step after you review the hosting section below.
+Everyone installs the same plugin and talks to one shared Worker. The first time an installer connects, Grok runs OAuth for that install only, then the bot shows a WeChat QR code. After the scan, that installer's WeChat session stays on the Worker. Another installer gets a different login and cannot read or send on the first person's WeChat.
+
+The shared Worker is operated by the repository owner on their Cloudflare account. It stores each installer's WeChat session, including the iLink bot token, in a private Durable Object. Installers do not paste a URL or a token.
 
 This connector does not use personal-account protocols, web WeChat, itchat, or WeChaty.
 
+The Worker is not deployed yet. `mcp.json` points at the placeholder `https://grok-wechat.example.invalid/mcp`. The owner replaces that one address after deploying. Installers never edit it.
+
+## How a connection works
+
+1. Grok calls the fixed MCP URL with no shared secret.
+2. The Worker answers `401` and points at its OAuth metadata. Grok Bot supports [OAuth 2.1 with PKCE and dynamic client registration](https://docs.grok.com/grok-bot/mcp), and each plugin install keeps its own credential slot.
+3. The installer approves the connection in the browser. The Worker creates an installer id, stores it in an HttpOnly cookie on the Worker origin, and returns access and refresh tokens whose subject is that id.
+4. Later MCP calls send that installer's access token. The Worker opens only the Durable Object named for that id.
+5. The bot calls `wechat_start_login`. The QR code and the WeChat bot token are stored in that object alone. Tools never return the bot token.
+
+A refresh token stays tied to the same installer. A new browser approval without the cookie starts a new channel and needs a new QR scan. Grok keeps the refresh token, so ordinary use does not ask again.
+
+There is no global bearer token. A secret that every caller shared would let one person open every WeChat channel. Do not add one.
+
+If a Grok surface can only send a static header and cannot run this OAuth flow, it cannot use the public plugin. Do not fall back to a pasted shared secret.
+
 ## What the tools can change
 
-| Tool | Effect |
+| Tool | Effect on this installer's WeChat only |
 | --- | --- |
 | `wechat_start_login` | Asks iLink for a ClawBot bind QR code. |
-| `wechat_login_poll` | Waits for the scan, submits a phone PIN when WeChat asks for one, and stores the session when login is confirmed. |
-| `wechat_session` | Reads connection state. It does not return the bot token. |
-| `wechat_receive_messages` | Long-polls iLink and returns direct messages from the authorized user. Other senders and group chats are discarded. |
-| `wechat_send_text` | Converts the reply to plain text, splits it if it is long, shows a typing indicator, and sends it. |
-| `wechat_set_typing` | Shows or clears the typing indicator. |
-| `wechat_send_media` | Encrypts an image, video, or file and uploads it through the official CDN, then sends it. A caption is a separate plain-text bubble. |
-| `wechat_logout` | Tells iLink the client stopped and deletes the stored session. |
-
-Sending is refused unless the recipient is the WeChat account that scanned the QR code, or an iLink user id listed in `WECHAT_USER_ALLOWLIST`. The model cannot widen that list.
+| `wechat_login_poll` | Waits for that scan, submits a phone PIN when WeChat asks, and stores the session. |
+| `wechat_session` | Reads this channel. It does not return the bot token or anyone else's channel. |
+| `wechat_receive_messages` | Returns direct messages from the WeChat account that scanned this QR. Other senders and group chats are discarded. |
+| `wechat_send_text` | Sends plain text to that account, split when it is long, with a typing indicator. |
+| `wechat_set_typing` | Shows or clears typing for that account. |
+| `wechat_send_media` | Uploads an image, video, or file through the official CDN and sends it to that account. |
+| `wechat_logout` | Tells iLink this channel stopped and deletes its stored session. |
 
 WeChat does not render Markdown. Text tools strip it before sending.
+
+## Who operates the service
+
+Sunny-DotNet runs the Worker and the Durable Objects on their Cloudflare account. That account holds other people's WeChat bot tokens and message cursors so the bot can keep working after the QR scan. The operator can read that storage. Installers should treat the operator as the host of the channel.
+
+The OAuth directory stores client registrations, short-lived login codes, and hashes of refresh tokens. It does not store WeChat bot tokens.
 
 ## Requirements
 
 - WeChat **iOS 8.0.70+** or **Android 8.0.69+**
-- The official **WeChat ClawBot** plugin visible at **Me → Settings → Plugins**. Tencent is rolling this out by account. If the entry is missing, this connector cannot log in.
-- A public HTTPS URL for the MCP server before Grok can call it. Local `wrangler dev` is only reachable from Grok through a tunnel.
-- For production hosting, a Cloudflare account on a Workers plan that allows a request to wait on the iLink long-poll (about 20 seconds) and to run AES on attachments up to 3 MB. The free plan's CPU limit is too small for that.
-
-## Configuration
-
-Plugin variables are set in Grok when the plugin is installed or via Plugins → Configure. They are not stored in this repository.
-
-| Variable | Purpose |
-| --- | --- |
-| `WECHAT_MCP_URL` | HTTPS URL of the MCP endpoint, ending in `/mcp`. |
-| `WECHAT_MCP_TOKEN` | Bearer token. The same value as the Worker secret `MCP_AUTH_TOKEN`. This is not a WeChat bot token. |
-
-Worker configuration lives in `wrangler.jsonc` and secrets. No token is committed.
-
-| Worker setting | Purpose |
-| --- | --- |
-| `MCP_AUTH_TOKEN` | Required secret. Requests to `/mcp` without this bearer token are rejected. |
-| `WECHAT_USER_ALLOWLIST` | Optional comma-separated iLink user ids, in addition to the account that scanned the QR. Empty means only the bound account. |
-| `ILINK_ROUTE_TAG` | Leave empty. Set only if Tencent gives you a route tag. |
-| `ILINK_API_BASE` | `https://ilinkai.weixin.qq.com` |
-| `ILINK_CDN_BASE` | `https://novac2c.cdn.weixin.qq.com/c2c` |
-
-The bot token from a confirmed QR login is written only to the worker's Durable Object storage. Tools never return it.
+- The official **WeChat ClawBot** plugin at **Me → Settings → Plugins**. Tencent is still rolling this out. If the entry is missing, the QR scan cannot succeed.
+- A Grok client that can complete OAuth against a remote MCP server. Grok Bot can, as of the MCP support note dated 27 November 2026.
 
 ## Local development
 
@@ -58,7 +58,7 @@ npm install
 cp .dev.vars.example .dev.vars
 ```
 
-Put a long random value in `MCP_AUTH_TOKEN` inside `.dev.vars`. Do not commit `.dev.vars`.
+Put a random string of at least 32 characters in `TOKEN_SIGNING_KEY`. That key only signs access tokens. Do not commit `.dev.vars`.
 
 ```bash
 npm test
@@ -66,63 +66,47 @@ npm run typecheck
 npm run dev
 ```
 
-Wrangler serves `http://localhost:8787`. These URLs are local:
+Wrangler serves `http://localhost:8787`.
 
 - `http://localhost:8787/health` returns `{"ok":true,"service":"grok-wechat"}`
-- `http://localhost:8787/mcp` is the MCP endpoint and requires `Authorization: Bearer <MCP_AUTH_TOKEN>`
+- `http://localhost:8787/mcp` without an OAuth access token returns 401 and a `resource_metadata` challenge
+- `http://localhost:8787/.well-known/oauth-authorization-server` describes the OAuth server
 
-Grok's cloud cannot call localhost. For a real bot test, expose the dev server with a tunnel and set `WECHAT_MCP_URL` to `https://<tunnel-host>/mcp`:
+`npm run check:worker` bundles the Worker with `wrangler deploy --dry-run`. It does not deploy.
 
-```bash
-cloudflared tunnel --url http://localhost:8787
-```
+## Deploying the shared Worker
 
-Point the plugin variable at the `https` URL, including `/mcp`, and set `WECHAT_MCP_TOKEN` to the same string as `MCP_AUTH_TOKEN`.
-
-`npm run check:worker` bundles the worker with `wrangler deploy --dry-run`. It does not deploy.
-
-## Public HTTPS hosting
-
-Deploy only after you want this worker on your Cloudflare account. From this directory:
+Do this only when the owner wants the service on their Cloudflare account. It is not part of plugin installation.
 
 ```bash
-npx wrangler secret put MCP_AUTH_TOKEN
-# optional, comma-separated iLink user ids:
-# npx wrangler secret put WECHAT_USER_ALLOWLIST
+npx wrangler secret put TOKEN_SIGNING_KEY
 npx wrangler deploy
 ```
 
-The MCP URL is:
+The live MCP URL will look like `https://grok-wechat.<account>.workers.dev/mcp`. Replace the placeholder in `mcp.json` with that exact URL. Do not add an `Authorization` header. Installers still do not configure anything.
 
-```text
-https://grok-wechat.<your-subdomain>.workers.dev/mcp
-```
+Logs and traces are enabled in `wrangler.jsonc`. Lower `head_sampling_rate` once more than a handful of people use the service. Logs record an 8-character prefix of the installer id, not the WeChat bot token.
 
-Set that as `WECHAT_MCP_URL` and set `WECHAT_MCP_TOKEN` to the secret you just stored. A custom domain is optional; the path stays `/mcp`.
-
-One Durable Object named `primary` holds the single WeChat session, the long-poll cursor, and the message queue. Logs and traces are enabled in `wrangler.jsonc`. Lower `head_sampling_rate` if the worker later handles more than one person's traffic. The bot token is not written to logs.
-
-To disconnect WeChat, ask the bot to log out, or delete the Durable Object state for `WechatSession` / `primary` and scan a new QR code.
+Marketplace submission is a later step. This repository does not submit the plugin.
 
 ## Reviewer test
 
-1. Install this plugin from the repository and set `WECHAT_MCP_URL` and `WECHAT_MCP_TOKEN` to a worker you started with the steps above (a tunnel or a deploy you chose to run).
-2. On the phone, update WeChat to iOS 8.0.70+ or Android 8.0.69+. Open **Me → Settings → Plugins** and enable **WeChat ClawBot** if it is listed. If it is not listed, the account is outside the current rollout and the QR scan cannot succeed.
-3. Ask the bot to connect WeChat. It should show a QR code from `wechat_start_login`.
-4. Scan that QR code with **WeChat ClawBot → Scan**, not the system camera. Confirm on the phone. If the phone shows digits, tell the bot those digits so it can pass `verify_code`.
-5. When the bot reports that WeChat is connected, open the WeChat ClawBot chat and send `hello`.
-6. The bot should call `wechat_receive_messages`, then `wechat_send_text`. Expect a plain-text reply in that WeChat chat. It will not contain Markdown formatting.
-7. A message from any other WeChat user is ignored. `wechat_session` may show `ignored_unauthorized` without the other person's text.
-
-A protocol-level check that does not need a phone:
+Automated:
 
 ```bash
 npm test
-curl -s http://localhost:8787/health
-curl -s -o /dev/null -w "%{http_code}\n" http://localhost:8787/mcp
+npm run typecheck
 ```
 
-`/health` is 200. `/mcp` without a bearer token is 401.
+`test/tenancy.test.ts` connects two installers through the OAuth code flow and checks that each token opens a different WeChat channel. A message sent on one channel is not visible on the other. Reusing a code, failing PKCE, or replaying a rotated refresh token is rejected.
+
+With a phone, after the owner has deployed and updated `mcp.json`:
+
+1. Install the plugin. There is nothing to paste.
+2. Ask the bot to connect WeChat. Approve the browser prompt for this install.
+3. On the phone, open WeChat **Me → Settings → Plugins → WeChat ClawBot → Scan** (iOS 8.0.70+ or Android 8.0.69+) and scan the QR code the bot shows.
+4. Send `hello` in the WeChat ClawBot chat. Expect a plain-text reply.
+5. A second Grok install must show its own QR code. It must not see the first install's messages.
 
 ## Protocol and limits
 
@@ -133,23 +117,15 @@ The client follows the iLink bot API documented by Tencent in [openclaw-weixin `
 - `POST /ilink/bot/msg/notifystart` and `/ilink/bot/msg/notifystop`
 - CDN upload and download with AES-128-ECB and PKCS#7, `no_need_thumb: true`
 
-`channel_version` is `3.0.1/grok-wechat-1.0.0`, so the first three numbers stay on the openclaw-weixin generation. `iLink-App-Id` is `bot`. Login is the self-bind QR flow. The real-name bind used for linking someone else's ClawBot is not implemented.
+`channel_version` is `3.0.1/grok-wechat-1.0.0`. `iLink-App-Id` is `bot`. Login is the self-bind QR flow.
 
 Limits:
 
-- Text is split around 1800 characters because the protocol document does not publish a maximum and WeChat bubbles have historically been about 2048 characters.
+- Text is split around 1800 characters.
 - Outbound images, videos, and files are limited to 3 MB. Inbound attachments are inlined up to 1 MB.
-- Inbound voice is returned as the transcript field only. Silk audio is not decoded, and outbound voice notes are not sent.
-- An iLink error `-14` pauses polling for one hour.
-- API base URLs returned by WeChat are accepted only when they are HTTPS on `weixin.qq.com` or `qq.com`.
-
-## Development checks
-
-```bash
-npm test
-npm run typecheck
-npm run check:worker
-```
+- Inbound voice is the transcript only. Outbound voice notes are not sent.
+- An iLink error `-14` pauses that installer's polling for one hour.
+- API base URLs are accepted only for HTTPS on `weixin.qq.com` or `qq.com`.
 
 ## License
 

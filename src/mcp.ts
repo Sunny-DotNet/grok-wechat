@@ -1,14 +1,10 @@
 import { McpServer, createMcpHandler } from "@modelcontextprotocol/server";
 import { z } from "zod";
 
-import type { WechatSession } from "./session.ts";
 import { failure } from "./results.ts";
+import { sessionStub } from "./tenant.ts";
 
-const recipient = z.string().min(1).max(256).optional().describe("iLink user id. Defaults to the bound WeChat account. Anyone else is rejected unless WECHAT_USER_ALLOWLIST includes them.");
-
-function sessionStub(env: Env): DurableObjectStub<WechatSession> {
-  return env.WECHAT_SESSION.get(env.WECHAT_SESSION.idFromName("primary"));
-}
+const recipient = z.string().min(1).max(256).optional().describe("iLink user id. Defaults to the WeChat account that scanned this installer's QR code. Other people are rejected.");
 
 function toolText(value: unknown, images: Array<{ data: string; mimeType: string }> = []) {
   const failed = typeof value === "object" && value !== null && "ok" in value && (value as { ok?: boolean }).ok === false;
@@ -52,9 +48,9 @@ async function call(work: () => Promise<unknown>): Promise<unknown> {
   }
 }
 
-export function buildWechatServer(env: Env): McpServer {
-  const server = new McpServer({ name: "grok-wechat", version: "1.0.0" });
-  const stub = () => sessionStub(env);
+export function buildWechatServer(env: Env, installerId: string): McpServer {
+  const server = new McpServer({ name: "grok-wechat", version: "2.0.0" });
+  const stub = () => sessionStub(env, installerId);
 
   server.registerTool(
     "wechat_start_login",
@@ -106,7 +102,7 @@ export function buildWechatServer(env: Env): McpServer {
     "wechat_receive_messages",
     {
       title: "Receive WeChat messages",
-      description: "Return queued direct messages from the bound user, plus any iLink user ids in the worker allowlist. Messages from everyone else and from group chats are discarded. Reply with wechat_send_text. WeChat does not render Markdown.",
+      description: "Return queued direct messages from the WeChat account that scanned this installer's QR code. Messages from everyone else and from group chats are discarded. This cannot read another installer's WeChat. Reply with wechat_send_text. WeChat does not render Markdown.",
       inputSchema: z.object({
         wait_ms: z.number().int().min(0).max(20000).optional().describe("How long to wait for a new message when the queue is empty. Default 15000."),
         limit: z.number().int().min(1).max(20).optional().describe("Maximum messages to return. Default 10."),
@@ -120,7 +116,7 @@ export function buildWechatServer(env: Env): McpServer {
     "wechat_send_text",
     {
       title: "Send WeChat text",
-      description: "Send a plain-text WeChat reply to the bound user. Markdown is stripped and long replies are split. The tool shows a typing indicator before the message and clears it afterward. Refuses any recipient who is not the bound user or on the server allowlist.",
+      description: "Send a plain-text WeChat reply to the account that scanned this installer's QR code. Markdown is stripped and long replies are split. The tool shows a typing indicator before the message and clears it afterward. Refuses every other recipient.",
       inputSchema: z.object({
         text: z.string().min(1).max(20000).describe("Reply text. Markdown is converted to plain text."),
         to_user_id: recipient,
@@ -182,8 +178,8 @@ export function buildWechatServer(env: Env): McpServer {
   return server;
 }
 
-export function createWechatHandler(env: Env) {
-  return createMcpHandler(() => buildWechatServer(env), {
+export function createWechatHandler(env: Env, installerId: string) {
+  return createMcpHandler(() => buildWechatServer(env, installerId), {
     legacy: "stateless",
     responseMode: "json",
     maxRequestBodySize: 8 * 1024 * 1024,

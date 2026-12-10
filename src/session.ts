@@ -1,6 +1,6 @@
 import { DurableObject } from "cloudflare:workers";
 
-import { parseAllowlist, resolveRecipient } from "./ilink/authz.ts";
+import { resolveRecipient } from "./ilink/authz.ts";
 import {
   fetchBotQrCode,
   getTypingTicket,
@@ -205,7 +205,6 @@ export class WechatSession extends DurableObject<Env> {
     const view: SessionView = {
       ok: true,
       connected: Boolean(session.botToken && session.boundUserId),
-      allowlist: this.#allowlist(),
       login_in_progress: Boolean(session.qrcode),
       queued_messages: this.#count("inbox"),
       ignored_unauthorized: session.ignoredUnauthorized,
@@ -656,9 +655,8 @@ export class WechatSession extends DurableObject<Env> {
     }
     let ignored = session.ignoredUnauthorized;
     const contextByUser = { ...session.contextByUser };
-    const allowlist = this.#allowlist();
     for (const message of response.msgs ?? []) {
-      const disposition = classifyMessage(message, session.boundUserId, session.ilinkBotId, allowlist);
+      const disposition = classifyMessage(message, session.boundUserId, session.ilinkBotId, []);
       if (disposition === "unauthorized") {
         ignored += 1;
         continue;
@@ -811,7 +809,7 @@ export class WechatSession extends DurableObject<Env> {
       return failure("session_paused", `WeChat paused this session until ${new Date(session.pausedUntil).toISOString()}.`);
     }
     try {
-      const toUserId = resolveRecipient(requested, session.boundUserId, this.#allowlist());
+      const toUserId = resolveRecipient(requested, session.boundUserId, []);
       const contextToken = session.contextByUser[toUserId];
       return {
         ok: true,
@@ -833,10 +831,6 @@ export class WechatSession extends DurableObject<Env> {
   #config(): IlinkConfig {
     const routeTag = this.env.ILINK_ROUTE_TAG.trim();
     return routeTag ? { routeTag } : {};
-  }
-
-  #allowlist(): string[] {
-    return parseAllowlist(this.env.WECHAT_USER_ALLOWLIST);
   }
 
   #cdnBase(): string {

@@ -9,8 +9,8 @@ export function parseAllowlist(raw: string | undefined): string[] {
 }
 
 /**
- * The account that scanned the QR is always authorized.
- * WECHAT_USER_ALLOWLIST adds more iLink user ids. It does not remove the bound user.
+ * The account that scanned this channel's QR code is authorized.
+ * Callers may pass extra ids. The public plugin does not; each install serves only its own scan.
  */
 export function isAuthorizedUser(
   userId: string | undefined,
@@ -32,7 +32,7 @@ export function resolveRecipient(
     throw new Error("Not connected. Scan the WeChat ClawBot QR code first.");
   }
   if (!isAuthorizedUser(target, boundUserId, allowlist)) {
-    throw new Error("Refusing to message anyone except the bound WeChat user or the configured allowlist.");
+    throw new Error("Refusing to message anyone except the WeChat account that scanned this installer's QR code.");
   }
   return target;
 }

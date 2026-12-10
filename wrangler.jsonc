@@ -18,17 +18,20 @@
   "vars": {
     "ILINK_API_BASE": "https://ilinkai.weixin.qq.com",
     "ILINK_CDN_BASE": "https://novac2c.cdn.weixin.qq.com/c2c",
-    "WECHAT_USER_ALLOWLIST": "",
     "ILINK_ROUTE_TAG": ""
   },
   "secrets": {
-    "required": ["MCP_AUTH_TOKEN"]
+    "required": ["TOKEN_SIGNING_KEY"]
   },
   "durable_objects": {
     "bindings": [
       {
         "name": "WECHAT_SESSION",
         "class_name": "WechatSession"
+      },
+      {
+        "name": "OAUTH",
+        "class_name": "OauthDirectory"
       }
     ]
   },
@@ -36,6 +39,10 @@
     {
       "tag": "v1",
       "new_sqlite_classes": ["WechatSession"]
+    },
+    {
+      "tag": "v2",
+      "new_sqlite_classes": ["OauthDirectory"]
     }
   ],
   "dev": {
